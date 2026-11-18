@@ -10,7 +10,8 @@ import tls from "node:tls";
 import path from "node:path";
 import dns from "node:dns/promises";
 import config from "@cocreate/config";
-import { security, dotNotationToObject } from "@cocreate/utils";
+import { dotNotationToObject } from "@cocreate/utils";
+import { kms } from "@cocreate/kms/server";
 
 /**
  * ACME Directory URLs for Let's Encrypt environments.
@@ -208,10 +209,10 @@ class NativeCertificatesClient {
 
         let accountKey = options.accountKey;
         if (typeof accountKey === "string") {
-            accountKey = security.parsePrivateKey(accountKey);
+            accountKey = kms.parsePrivateKey(accountKey);
         } else if (!accountKey) {
-            const keyPair = security.generateKeyPair("rsa", { modulusLength: 2048 });
-            accountKey = security.parsePrivateKey(keyPair.privateKey);
+            const keyPair = kms.generateKeyPair("rsa", { modulusLength: 2048 });
+            accountKey = kms.parsePrivateKey(keyPair.privateKey);
         }
 
         this.accountKey = accountKey;
@@ -220,8 +221,8 @@ class NativeCertificatesClient {
         this.directory = null;
         this.accountInitPromise = null;
 
-        this.jwk = security.exportJwk(this.accountKey);
-        this.jwkThumbprint = security.getJwkThumbprint(this.jwk);
+        this.jwk = kms.exportJwk(this.accountKey);
+        this.jwkThumbprint = kms.getJwkThumbprint(this.jwk);
     }
 
     /**
@@ -285,7 +286,7 @@ class NativeCertificatesClient {
             ...(this.accountUrl ? { kid: this.accountUrl } : { jwk: this.jwk })
         };
 
-        const body = security.createJWS(header, payload, this.accountKey);
+        const body = kms.createJWS(header, payload, this.accountKey);
 
         const res = await fetch(url, {
             method: "POST",
@@ -451,7 +452,7 @@ class NativeCertificatesClient {
  * @environment server
  */
     async finalizeOrder(order, domainPrivateKey, domains) {
-        const csrBase64Url = security.createCSR(domainPrivateKey, domains);
+        const csrBase64Url = kms.createCSR(domainPrivateKey, domains);
         const res = await this.postJws(order.finalize, { csr: csrBase64Url });
 
         if (!res.ok) {
@@ -504,12 +505,12 @@ export async function ensureLocalSelfSignedCert(rawHost = "localhost") {
         await fs.mkdir(targetPath, { recursive: true, mode: 0o700 });
         let key, cert;
 
-        if (typeof security.createSelfSignedCert === "function") {
-            const certData = security.createSelfSignedCert(domain);
+        if (typeof kms.createSelfSignedCert === "function") {
+            const certData = kms.createSelfSignedCert(domain);
             key = certData.key || certData.privateKey;
             cert = certData.cert || certData.certificate;
         } else {
-            const keyPair = security.generateKeyPair("rsa", { modulusLength: 2048 });
+            const keyPair = kms.generateKeyPair("rsa", { modulusLength: 2048 });
             key = keyPair.privateKey;
             cert = keyPair.publicKey;
         }
@@ -583,7 +584,7 @@ function readCertificateExpiry(certPem) {
     try {
         if (!certPem) return null;
         const pemString = typeof certPem !== "string" ? certPem.toString() : certPem;
-        const expiry = security.readCertificateExpiry(pemString);
+        const expiry = kms.readCertificateExpiry(pemString);
         if (expiry) {
             const date = new Date(expiry);
             if (!isNaN(date.getTime())) return date;
@@ -714,7 +715,7 @@ async function request(rawHost, hostPosition, hostObject, organization_id, wildc
         await fs.mkdir(hostKeyPath, { recursive: true, mode: 0o700 });
 
         const domains = wildcard ? [domain, `*.${domain}`] : [domain];
-        const domainKeyPair = security.generateKeyPair("rsa", { modulusLength: 2048 });
+        const domainKeyPair = kms.generateKeyPair("rsa", { modulusLength: 2048 });
         const domainPrivateKeyPem = domainKeyPair.privateKey;
 
         if (!client) {
