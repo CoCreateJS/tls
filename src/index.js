@@ -38,7 +38,7 @@ const KEY_PATH = path.join(process.cwd(), ".certificates") + path.sep;
 
 function logPrefix() {
     const workerId = server?.workerId || process.env.WORKER_ID;
-    return `[@cocreate/tls] ${workerId ? `[WORKER ${workerId}]` : '[MASTER]'}`;
+    return `[@cocreate/tls] ${workerId ? `[WORKER ${workerId}]` : '[PRIMARY]'}`;
 }
 
 // In-flight request deduplication map (domain -> Promise)
