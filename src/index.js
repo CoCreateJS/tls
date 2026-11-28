@@ -6,6 +6,7 @@
 
 import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import tls from "node:tls";
 import path from "node:path";
 import dns from "node:dns/promises";
@@ -34,7 +35,7 @@ export const certificatesConfig = {
 
 let server = null;
 let client = null;
-const KEY_PATH = path.join(process.cwd(), ".certificates") + path.sep;
+const KEY_PATH = path.join(homedir(), ".cocreate", "certificates") + path.sep;
 
 function logPrefix() {
     const workerId = server?.workerId || process.env.WORKER_ID;
