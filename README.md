@@ -52,7 +52,7 @@ const proxyInstance = {
 
 const crudInstance = {
   send: async (payload) => { /* ... handling database syncing ... */ },
-  getOrganization: async ({ host, organization_id }) => { /* ... fetches organization document ... */ }
+  getOrganization: async ({ host, organizationId }) => { /* ... fetches organization document ... */ }
 };
 
 // Initializes paths, sets up permissions, loads/creates account.pem, and sets up Let's Encrypt connection

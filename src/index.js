@@ -60,7 +60,7 @@ function bindBalanceListener() {
     balanceListenerBound = true;
 
     process.on("organization.balance", (data = {}) => {
-        if (!data.organization_id) return;
+        if (!data.organizationId) return;
         const numericBalance = Number(data.balance);
         const organizationBalance = typeof data.organizationBalance === "boolean"
             ? data.organizationBalance
@@ -68,12 +68,12 @@ function bindBalanceListener() {
                 ? numericBalance > 0
                 : undefined;
         if (organizationBalance === false) {
-            blockedOrganizations.set(String(data.organization_id), {
+            blockedOrganizations.set(String(data.organizationId), {
                 balance: data.balance,
                 currency: data.currency
             });
         } else if (organizationBalance === true) {
-            blockedOrganizations.delete(String(data.organization_id));
+            blockedOrganizations.delete(String(data.organizationId));
         }
     });
 }
@@ -177,7 +177,7 @@ async function loadCertificatesConfig() {
         if (server && server.host) {
             dbConfig = await config.query({
                 type: 'certificates',
-                organization_id: server.organization_id,
+                organizationId: server.organizationId,
                 server: server.host,
                 cluster: server.cluster_id
             });
@@ -524,7 +524,7 @@ export async function ensureLocalSelfSignedCert(rawHost = "localhost") {
         }
 
         const expires = readCertificateExpiry(cert) || new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
-        certificatesCache.set(domain, { expires, organization_id: null });
+        certificatesCache.set(domain, { expires, organizationId: null });
 
         return { cert, key, domain };
     } catch (error) {
@@ -668,7 +668,7 @@ async function load(rawDomain) {
  * @private
  * @environment server
  */
-async function set(rawHost, expires, organization_id, hostKeyPath, cert, key) {
+async function set(rawHost, expires, organizationId, hostKeyPath, cert, key) {
     const domain = normalizeDomain(rawHost);
     const targetPath = hostKeyPath || `${KEY_PATH}${domain}/`;
 
@@ -699,7 +699,7 @@ async function set(rawHost, expires, organization_id, hostKeyPath, cert, key) {
         }
     }
 
-    certificatesCache.set(domain, { expires, organization_id });
+    certificatesCache.set(domain, { expires, organizationId });
     failedHosts.delete(domain);
 }
 
@@ -708,7 +708,7 @@ async function set(rawHost, expires, organization_id, hostKeyPath, cert, key) {
  * @private
  * @environment server
  */
-async function request(rawHost, hostPosition, hostObject, organization_id, wildcard = false) {
+async function request(rawHost, hostPosition, hostObject, organizationId, wildcard = false) {
     const domain = normalizeDomain(rawHost);
     const hostKeyPath = `${KEY_PATH}${domain}/`;
 
@@ -748,14 +748,14 @@ async function request(rawHost, hostPosition, hostObject, organization_id, wildc
                         headers: { "cache-control": "public, max-age=31536000" },
                         host: [auth.identifier.value],
                         name: httpChallenge.token,
-                        organization_id: organization_id,
+                        organizationId: organizationId,
                         path: "/.well-known/acme-challenge/",
                         pathname: `/.well-known/acme-challenge/${httpChallenge.token}`,
                         public: true,
                         isPublic: true,
                         src: keyAuthorization
                     },
-                    organization_id
+                    organizationId
                 });
                 if (httpChallengeRes?.object?.[0]) {
                     challenge_id = httpChallengeRes.object[0].uuid;
@@ -772,7 +772,7 @@ async function request(rawHost, hostPosition, hostObject, organization_id, wildc
                         host: domain,
                         array: "files",
                         object: { uuid: challenge_id },
-                        organization_id
+                        organizationId
                     }).catch(err => console.error(`${logPrefix()} Cleanup challenge file error:`, err.message));
                 }
             }
@@ -785,18 +785,18 @@ async function request(rawHost, hostPosition, hostObject, organization_id, wildc
         const cert = await client.downloadCertificate(validOrder.certificate);
         const expires = readCertificateExpiry(cert);
 
-        await set(domain, expires, organization_id, hostKeyPath, cert, domainPrivateKeyPem);
+        await set(domain, expires, organizationId, hostKeyPath, cert, domainPrivateKeyPem);
 
-        if (server && server.db && organization_id && hostPosition !== undefined) {
+        if (server && server.db && organizationId && hostPosition !== undefined) {
             server.db.execute({
                 method: "db.object.update",
                 host: domain,
                 array: "organizations",
                 object: {
-                    uuid: organization_id,
+                    uuid: organizationId,
                     [`host[${hostPosition}]`]: { ...hostObject, name: domain, cert, key: domainPrivateKeyPem, expires }
                 },
-                organization_id
+                organizationId
             }).catch(err => console.error(`${logPrefix()} Database update failed for host "${domain}":`, err.message));
         }
 
@@ -812,7 +812,7 @@ async function request(rawHost, hostPosition, hostObject, organization_id, wildc
  * @private
  * @environment server
  */
-async function get(rawHost, organization_id) {
+async function get(rawHost, organizationId) {
     const domain = normalizeDomain(rawHost);
     const hostKeyPath = `${KEY_PATH}${domain}/`;
     let hostPosition, hostObject;
@@ -824,7 +824,7 @@ async function get(rawHost, organization_id) {
 
     let organization;
     try {
-        organization = await server.db.getOrganization({ host: domain, organization_id });
+        organization = await server.db.getOrganization({ host: domain, organizationId });
     } catch (error) {
         console.error(`${logPrefix()} DB error fetching organization for host "${domain}":`, error.message);
         return false;
@@ -843,8 +843,8 @@ async function get(rawHost, organization_id) {
         return false;
     }
 
-    if (!organization_id && organization.uuid) {
-        organization_id = organization.uuid;
+    if (!organizationId && organization.uuid) {
+        organizationId = organization.uuid;
     }
 
     let domainMatched = false;
@@ -865,10 +865,10 @@ async function get(rawHost, organization_id) {
                     const expires = hostObject.expires || readCertificateExpiry(certPem);
 
                     if (isValid(expires)) {
-                        await set(domain, expires, organization_id, hostKeyPath, certPem, keyPem);
+                        await set(domain, expires, organizationId, hostKeyPath, certPem, keyPem);
 
                         if (shouldRenew(expires)) {
-                            request(domain, hostPosition, hostObject, organization_id, false).catch(err => {
+                            request(domain, hostPosition, hostObject, organizationId, false).catch(err => {
                                 console.error(`${logPrefix()} Background renewal failed for "${domain}":`, err.message);
                             });
                         }
@@ -889,7 +889,7 @@ async function get(rawHost, organization_id) {
         return false;
     }
 
-    return await request(domain, hostPosition, hostObject, organization_id, false);
+    return await request(domain, hostPosition, hostObject, organizationId, false);
 }
 
 /**
@@ -897,7 +897,7 @@ async function get(rawHost, organization_id) {
  * @private
  * @environment server
  */
-async function check(rawHost, organization_id, pathname = "") {
+async function check(rawHost, organizationId, pathname = "") {
     if (!rawHost) return false;
     const domain = normalizeDomain(rawHost);
 
@@ -934,10 +934,10 @@ async function check(rawHost, organization_id, pathname = "") {
             const expires = readCertificateExpiry(cert);
 
             if (isValid(expires)) {
-                await set(domain, expires, organization_id, hostKeyPath);
+                await set(domain, expires, organizationId, hostKeyPath);
 
                 if (shouldRenew(expires)) {
-                    get(domain, organization_id).catch(err => {
+                    get(domain, organizationId).catch(err => {
                         console.error(`${logPrefix()} Background renewal check failed for "${domain}":`, err.message);
                     });
                 }
@@ -952,7 +952,7 @@ async function check(rawHost, organization_id, pathname = "") {
     if (!inflightRequests.has(domain)) {
         const resolvePromise = (async () => {
             try {
-                const result = await get(domain, organization_id);
+                const result = await get(domain, organizationId);
                 if (result) {
                     failedHosts.delete(domain);
                 } else {
@@ -997,14 +997,14 @@ async function checkOrganizationAccess(rawHost) {
 
     if (!organization?.uuid) return { allowed: true };
 
-    const organization_id = String(organization.uuid);
-    const platformOrganizationId = server.organization_id;
+    const organizationId = String(organization.uuid);
+    const platformOrganizationId = server.organizationId;
     if (platformOrganizationId && server.db?.execute) {
         const response = await server.db.execute({
             method: "db.object.read",
             array: "organizations",
-            object: { uuid: organization_id },
-            organization_id: platformOrganizationId
+            object: { uuid: organizationId },
+            organizationId: platformOrganizationId
         });
         const balanceOrganization = Array.isArray(response?.object)
             ? response.object[0]
@@ -1017,17 +1017,17 @@ async function checkOrganizationAccess(rawHost) {
     const balance = Number(organization.balance);
     const allowed = !Number.isFinite(balance) || balance > 0;
     if (!allowed) {
-        blockedOrganizations.set(organization_id, {
+        blockedOrganizations.set(organizationId, {
             balance,
             currency: organization.currency
         });
     } else {
-        blockedOrganizations.delete(organization_id);
+        blockedOrganizations.delete(organizationId);
     }
 
     return {
         allowed,
-        organization_id,
+        organizationId,
         balance: Number.isFinite(balance) ? balance : undefined,
         currency: organization.currency
     };
@@ -1083,7 +1083,7 @@ export async function SNICallback(domainName, cb) {
  * @public
  * @environment server
  */
-export async function checkCertificate(input, organization_id = null, renewDaysBeforeExpiry = 30) {
+export async function checkCertificate(input, organizationId = null, renewDaysBeforeExpiry = 30) {
     if (!input || typeof input !== "string") {
         return { valid: false, domain: null, cert: null, key: null, expires: null };
     }
@@ -1116,7 +1116,7 @@ export async function checkCertificate(input, organization_id = null, renewDaysB
         }
     }
 
-    const hasValidCert = await check(domain, organization_id);
+    const hasValidCert = await check(domain, organizationId);
     if (hasValidCert && existsSync(fullchainPath) && existsSync(privateKeyPath)) {
         try {
             const [cert, key] = await Promise.all([
