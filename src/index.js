@@ -737,8 +737,8 @@ async function request(rawHost, hostPosition, hostObject, organization_id, wildc
             const keyAuthorization = client.getKeyAuthorization(httpChallenge.token);
             let challenge_id = "";
 
-            if (httpChallenge.type === "http-01" && server && server.crud) {
-                const httpChallengeRes = await server.crud.send({
+            if (httpChallenge.type === "http-01" && server && server.db) {
+                const httpChallengeRes = await server.db.execute({
                     method: "object.create",
                     host: domain,
                     array: "files",
@@ -758,7 +758,7 @@ async function request(rawHost, hostPosition, hostObject, organization_id, wildc
                     organization_id
                 });
                 if (httpChallengeRes?.object?.[0]) {
-                    challenge_id = httpChallengeRes.object[0]._id;
+                    challenge_id = httpChallengeRes.object[0].uuid;
                 }
             }
 
@@ -766,12 +766,12 @@ async function request(rawHost, hostPosition, hostObject, organization_id, wildc
                 await client.verifyChallenge(httpChallenge.url);
                 await client.pollAuthorization(auth.url);
             } finally {
-                if (httpChallenge.type === "http-01" && server && server.crud && challenge_id) {
-                    await server.crud.send({
+                if (httpChallenge.type === "http-01" && server && server.db && challenge_id) {
+                    await server.db.execute({
                         method: "object.delete",
                         host: domain,
                         array: "files",
-                        object: { _id: challenge_id },
+                        object: { uuid: challenge_id },
                         organization_id
                     }).catch(err => console.error(`${logPrefix()} Cleanup challenge file error:`, err.message));
                 }
@@ -787,13 +787,13 @@ async function request(rawHost, hostPosition, hostObject, organization_id, wildc
 
         await set(domain, expires, organization_id, hostKeyPath, cert, domainPrivateKeyPem);
 
-        if (server && server.crud && organization_id && hostPosition !== undefined) {
-            server.crud.send({
+        if (server && server.db && organization_id && hostPosition !== undefined) {
+            server.db.execute({
                 method: "object.update",
                 host: domain,
                 array: "organizations",
                 object: {
-                    _id: organization_id,
+                    uuid: organization_id,
                     [`host[${hostPosition}]`]: { ...hostObject, name: domain, cert, key: domainPrivateKeyPem, expires }
                 },
                 organization_id
@@ -817,16 +817,16 @@ async function get(rawHost, organization_id) {
     const hostKeyPath = `${KEY_PATH}${domain}/`;
     let hostPosition, hostObject;
 
-    if (!server || !server.crud) {
-        console.error(`${logPrefix()} Aborting certificate lookup for host "${domain}": Server CRUD interface unavailable.`);
+    if (typeof server?.db?.getOrganization !== 'function') {
+        console.error(`${logPrefix()} Aborting certificate lookup for host "${domain}": Server DB organization lookup unavailable.`);
         return false;
     }
 
     let organization;
     try {
-        organization = await server.crud.getOrganization({ host: domain, organization_id });
+        organization = await server.db.getOrganization({ host: domain, organization_id });
     } catch (error) {
-        console.error(`${logPrefix()} CRUD error fetching organization for host "${domain}":`, error.message);
+        console.error(`${logPrefix()} DB error fetching organization for host "${domain}":`, error.message);
         return false;
     }
 
@@ -843,8 +843,8 @@ async function get(rawHost, organization_id) {
         return false;
     }
 
-    if (!organization_id && organization._id) {
-        organization_id = organization._id;
+    if (!organization_id && organization.uuid) {
+        organization_id = organization.uuid;
     }
 
     let domainMatched = false;
@@ -984,9 +984,9 @@ async function check(rawHost, organization_id, pathname = "") {
 async function checkOrganizationAccess(rawHost) {
     const domain = normalizeDomain(rawHost);
     if (!domain || isLocalHost(domain)) return { allowed: true };
-    if (!server?.crud?.getOrganization) return { allowed: true };
+    if (!server?.db?.getOrganization) return { allowed: true };
 
-    let organization = await server.crud.getOrganization({ host: domain });
+    let organization = await server.db.getOrganization({ host: domain });
     if (organization?.object) {
         organization = Array.isArray(organization.object)
             ? organization.object[0]
@@ -995,15 +995,15 @@ async function checkOrganizationAccess(rawHost) {
         organization = organization[0];
     }
 
-    if (!organization?._id) return { allowed: true };
+    if (!organization?.uuid) return { allowed: true };
 
-    const organization_id = String(organization._id);
+    const organization_id = String(organization.uuid);
     const platformOrganizationId = server.organization_id;
-    if (platformOrganizationId && server.crud?.send) {
-        const response = await server.crud.send({
+    if (platformOrganizationId && server.db?.execute) {
+        const response = await server.db.execute({
             method: "object.read",
             array: "organizations",
-            object: { _id: organization_id },
+            object: { uuid: organization_id },
             organization_id: platformOrganizationId
         });
         const balanceOrganization = Array.isArray(response?.object)
