@@ -739,7 +739,7 @@ async function request(rawHost, hostPosition, hostObject, organization_id, wildc
 
             if (httpChallenge.type === "http-01" && server && server.db) {
                 const httpChallengeRes = await server.db.execute({
-                    method: "object.create",
+                    method: "db.object.create",
                     host: domain,
                     array: "files",
                     object: {
@@ -768,7 +768,7 @@ async function request(rawHost, hostPosition, hostObject, organization_id, wildc
             } finally {
                 if (httpChallenge.type === "http-01" && server && server.db && challenge_id) {
                     await server.db.execute({
-                        method: "object.delete",
+                        method: "db.object.delete",
                         host: domain,
                         array: "files",
                         object: { uuid: challenge_id },
@@ -789,7 +789,7 @@ async function request(rawHost, hostPosition, hostObject, organization_id, wildc
 
         if (server && server.db && organization_id && hostPosition !== undefined) {
             server.db.execute({
-                method: "object.update",
+                method: "db.object.update",
                 host: domain,
                 array: "organizations",
                 object: {
@@ -1001,7 +1001,7 @@ async function checkOrganizationAccess(rawHost) {
     const platformOrganizationId = server.organization_id;
     if (platformOrganizationId && server.db?.execute) {
         const response = await server.db.execute({
-            method: "object.read",
+            method: "db.object.read",
             array: "organizations",
             object: { uuid: organization_id },
             organization_id: platformOrganizationId
