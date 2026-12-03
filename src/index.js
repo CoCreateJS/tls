@@ -10,7 +10,6 @@ import { homedir } from "node:os";
 import tls from "node:tls";
 import path from "node:path";
 import dns from "node:dns/promises";
-import config from "@cocreate/config";
 import { dotNotationToObject } from "@cocreate/utils";
 import { kms } from "@cocreate/kms/server";
 
@@ -171,16 +170,11 @@ function getDirectoryUrl(options = {}) {
  */
 async function loadCertificatesConfig() {
     try {
-        const sysConfig = await config.get('certificates');
+        const sysConfig = await server.config.get('certificates');
 
         let dbConfig = null;
         if (server && server.host) {
-            dbConfig = await config.query({
-                type: 'certificates',
-                organizationId: server.organizationId,
-                server: server.host,
-                cluster: server.cluster_id
-            });
+            dbConfig = await server.config.query('certificates');
         }
 
         const normalizedSys = sysConfig && sysConfig.certificates ? sysConfig : { certificates: sysConfig };
