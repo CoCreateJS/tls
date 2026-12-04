@@ -2,7 +2,7 @@ Here is the accurately updated, tailored README for `@cocreate/tls` based direct
 
 # @cocreate/tls
 
-An automated, multi-tenant TLS (Automated Certificate Management Environment) client and automated SSL/TLS provisioning wrapper built on top of `certificates-client`. This package coordinates programmatic certificate ordering via Let's Encrypt, maps file validation challenges natively into your cluster using your specialized `crud.send()` engine, and provisions live keys to `~/.cocreate/certificates/` before dynamically updating running proxy boundaries.
+An automated, multi-tenant TLS (Automated Certificate Management Environment) client and automated SSL/TLS provisioning wrapper built on top of `certificates-client`. This package coordinates programmatic certificate ordering via Let's Encrypt, maps file validation challenges natively into your cluster using your specialized `db.execute()` engine, and provisions live keys to `~/.cocreate/certificates/` before dynamically updating running proxy boundaries.
 
 ---
 
@@ -111,7 +111,7 @@ if (operational) {
 1. **Environmental Bootstrap:** On launch, `init()` initializes certificate storage under `~/.cocreate/certificates`. It scans for `account.pem`; if missing, it spawns a fresh private key profile via `forge.createPrivateKey()` and calls Let's Encrypt (`client.createAccount`) to sign the structural Terms of Service agreements.
 2. **Pre-Screening Verification:** `checkCertificate()` bypasses checking entirely if the host resolves to localized loops or internal incoming routing markers (`/.well-known/certificates-challenge/`). It inspects internal state hashes (`certificates[host]`); if vacant, it checks `~/.cocreate/certificates/{host}/fullchain.pem` directly from disks.
 3. **Staggered Lifespan Validation:** `isValid()` assesses whether a certificate has entered its expiration horizon. By computing a dynamic random constant combination (`DAYS` + `HOURS` + `MINUTES`), the lifespan window varies up to 7 days per instance, ensuring multi-node platforms distribute renewal requests randomly over time.
-4. **Distributed Challenge Injection:** If certificates are expired or missing, `getCertificate()` calls `requestCertificate()`. When the `client.auto()` handshake processes tokens, `challengeCreateFn` hooks fire. It pipes a structure using `this.crud.send()` with an execute payload targeting `db.object.create`, pushing the plaintext validation key into your data engines where public requests can catch it.
+4. **Distributed Challenge Injection:** If certificates are expired or missing, `getCertificate()` calls `requestCertificate()`. When the `client.auto()` handshake processes tokens, `challengeCreateFn` hooks fire. It pipes a structure using `server.db.execute()` with an execute payload targeting `db.object.create`, pushing the plaintext validation key into your data engines where public requests can catch it.
 5. **Disk Commit & Hot Swap:** Once the Let's Encrypt engine validates your token, `challengeRemoveFn` clears verification metrics through `db.object.delete`. The returned payload extracts the public chains, writes `fullchain.pem` and `private-key.pem` files to disk, pushes state blocks to the `organizations` collection array, and triggers `this.proxy.createServer(host)` to complete the loop.
 
 ---
