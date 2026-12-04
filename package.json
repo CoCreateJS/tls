@@ -38,13 +38,13 @@
   },
   "homepage": "https://CoCreateJS.com/docs/tls",
   "funding": {
-    "type": "GitHub Sponsors \u2764",
+    "type": "GitHub Sponsors ❤",
     "url": "https://github.com/sponsors/CoCreateJS"
   },
   "type": "module",
   "main": "./src/index.js",
   "dependencies": {
-    "@cocreate/utils": "^2.0.2",
+    "@cocreate/utils": "^2.0.3",
     "@cocreate/kms": "^1.1.0"
   }
 }
