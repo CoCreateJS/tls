@@ -1,3 +1,25 @@
+# [3.0.0](https://github.com/CoCreateJS/tls/compare/v2.0.2...v3.0.0) (2026-12-04)
+
+
+* feat!: use camelCase identity fields ([6906def](https://github.com/CoCreateJS/tls/commit/6906def3837f2f0fa5a1e9425a1517a05d79953c))
+
+
+### Bug Fixes
+
+* align CRUD methods with DB namespace ([a653776](https://github.com/CoCreateJS/tls/commit/a653776b13620bb8ed1f94f9268d68ec6e565fcd))
+* standardize execute database payloads ([bf2c548](https://github.com/CoCreateJS/tls/commit/bf2c54846b45033fe1855d7e6c98241b0a6c63f6))
+* store TLS certificates under CoCreate home ([8e5ff44](https://github.com/CoCreateJS/tls/commit/8e5ff44eb4f1024f76184bfb2d030593d717fea5))
+
+
+### Features
+
+* **tls:** create reusable self-signed certificates ([09573ba](https://github.com/CoCreateJS/tls/commit/09573ba4d825a78d1587376827c8c4cb8ff2b191))
+
+
+### BREAKING CHANGES
+
+* Replace organization_id and user_id contracts with organizationId and userId.
+
 ## [2.0.2](https://github.com/CoCreateJS/tls/compare/v2.0.1...v2.0.2) (2026-11-07)
 
 
