@@ -60,6 +60,31 @@ const CertificatesManager = new CoCreateCertificates(proxyInstance, crudInstance
 
 ```
 
+### Self-signed certificates for dedicated listeners
+
+`createSelfSignedCert(host)` returns a new `{ key, cert, domain }` pair for a DNS
+name or IP address. CoCreate KMS generates the private key and OpenSSL signs the
+X.509 certificate. Install the `openssl` executable where certificates are
+generated.
+
+Use `ensureLocalSelfSignedCert(host)` to reuse a valid matching pair across
+restarts. It saves the pair under
+`~/.cocreate/certificates/.self-signed/<host>/`. Both functions are available
+directly from the package and on the initialized TLS service.
+
+```js
+import { createServer } from "node:https";
+import { ensureLocalSelfSignedCert } from "@cocreate/tls";
+
+const { key, cert } = await ensureLocalSelfSignedCert("192.0.2.10");
+const listener = createServer({ key, cert });
+```
+
+Give each node its own private key and a certificate matching its dial address.
+Peers using self-signed certificates need to trust the corresponding
+certificates. For a shared trust setup, give each node its own certificate
+signed by a CA the peers trust.
+
 ### Checking and Provisioning TLS Dynamically
 
 Intercept traffic requests or cron loops natively, evaluating if a domain possesses valid, active SSL coverage or requires a zero-friction automated provisioning lifecycle:

@@ -6,10 +6,14 @@
 
 import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
+import { execFile } from "node:child_process";
+import { X509Certificate, createPrivateKey } from "node:crypto";
+import { isIP } from "node:net";
+import { homedir, tmpdir } from "node:os";
 import tls from "node:tls";
 import path from "node:path";
 import dns from "node:dns/promises";
+import { promisify } from "node:util";
 import { dotNotationToObject } from "@cocreate/utils";
 import { kms } from "@cocreate/kms/server";
 
@@ -35,6 +39,8 @@ export const certificatesConfig = {
 let server = null;
 let client = null;
 const KEY_PATH = path.join(homedir(), ".cocreate", "certificates") + path.sep;
+const runOpenSSL = promisify(execFile);
+const localCertificates = new Map();
 
 function logPrefix() {
     const workerId = server?.workerId || process.env.WORKER_ID;
@@ -471,60 +477,87 @@ class NativeCertificatesClient {
     }
 }
 
+function selfSignedDomain(rawHost) {
+    const host = rawHost.trim().toLowerCase();
+    const domain = isIP(host) ? host : normalizeDomain(host);
+    if (!isIP(domain) && !/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(domain)) {
+        throw new TypeError("A DNS hostname or IP address is required.");
+    }
+    return domain;
+}
+
 /**
- * Ensures a valid local self-signed certificate exists for local development or loopback testing.
- * @param {string} rawHost - Target host name (defaults to 'localhost').
- * @returns {Promise<{cert: string, key: string, domain: string}>} Certificate and key pair.
+ * Create a self-signed X.509 certificate for a DNS hostname or IP address.
+ * @param {string} rawHost - Certificate identity.
+ * @returns {Promise<{cert: string, key: string, domain: string}>}
  * @public
  * @environment server
  */
-export async function ensureLocalSelfSignedCert(rawHost = "localhost") {
-    const domain = normalizeDomain(rawHost) || "localhost";
-    const targetPath = `${KEY_PATH}${domain}/`;
-    const certPath = `${targetPath}fullchain.pem`;
-    const keyPath = `${targetPath}private-key.pem`;
-
-    if (existsSync(certPath) && existsSync(keyPath)) {
-        try {
-            const [cert, key] = await Promise.all([
-                fs.readFile(certPath, "utf8"),
-                fs.readFile(keyPath, "utf8")
-            ]);
-            return { cert, key, domain };
-        } catch (e) {
-            console.error(`${logPrefix()} Error reading local self-signed cert for ${domain}:`, e.message);
-        }
-    }
+export async function createSelfSignedCert(rawHost = "localhost") {
+    const domain = selfSignedDomain(rawHost);
+    const { privateKey: key } = kms.generateKeyPair("rsa", { modulusLength: 2048 });
+    const directory = await fs.mkdtemp(path.join(tmpdir(), "cocreate-tls-"));
+    const keyPath = path.join(directory, "key.pem");
 
     try {
-        await fs.mkdir(targetPath, { recursive: true, mode: 0o700 });
-        let key, cert;
-
-        if (typeof kms.createSelfSignedCert === "function") {
-            const certData = kms.createSelfSignedCert(domain);
-            key = certData.key || certData.privateKey;
-            cert = certData.cert || certData.certificate;
-        } else {
-            const keyPair = kms.generateKeyPair("rsa", { modulusLength: 2048 });
-            key = keyPair.privateKey;
-            cert = keyPair.publicKey;
-        }
-
-        if (cert && key) {
-            await Promise.all([
-                fs.writeFile(certPath, cert, { mode: 0o600 }),
-                fs.writeFile(keyPath, key, { mode: 0o600 })
-            ]);
-        }
-
-        const expires = readCertificateExpiry(cert) || new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
-        certificatesCache.set(domain, { expires, organizationId: null });
-
+        await fs.writeFile(keyPath, key, { mode: 0o600 });
+        const { stdout: cert } = await runOpenSSL("openssl", [
+            "req", "-x509", "-new", "-key", keyPath, "-sha256", "-days", "365",
+            "-subj", `/CN=${domain.length <= 64 ? domain : "CoCreate"}`,
+            "-addext", "basicConstraints=critical,CA:FALSE",
+            "-addext", "extendedKeyUsage=serverAuth",
+            "-addext", `subjectAltName=${isIP(domain) ? "IP" : "DNS"}:${domain}`
+        ]);
         return { cert, key, domain };
-    } catch (error) {
-        console.error(`${logPrefix()} Failed to generate local self-signed cert for "${domain}":`, error.message);
-        return { cert: null, key: null, domain };
+    } finally {
+        await fs.rm(directory, { recursive: true, force: true });
     }
+}
+
+async function loadOrCreateSelfSignedCert(domain) {
+    // Isolate these credentials from certificates managed by ACME.
+    const directory = path.join(KEY_PATH, ".self-signed", domain);
+    const certPath = path.join(directory, "fullchain.pem");
+    const keyPath = path.join(directory, "private-key.pem");
+    try {
+        const [cert, key] = await Promise.all([
+            fs.readFile(certPath, "utf8"),
+            fs.readFile(keyPath, "utf8")
+        ]);
+        const certificate = new X509Certificate(cert);
+        const matchesHost = isIP(domain)
+            ? certificate.checkIP(domain)
+            : certificate.checkHost(domain, { subject: "never" });
+        const now = Date.now();
+        if (matchesHost && Date.parse(certificate.validFrom) <= now &&
+            now < Date.parse(certificate.validTo) && certificate.checkPrivateKey(createPrivateKey(key))) {
+            return { cert, key, domain };
+        }
+    } catch {
+        // Generate credentials when the saved pair is absent or unreadable.
+    }
+
+    const credentials = await createSelfSignedCert(domain);
+    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+    await Promise.all([
+        fs.writeFile(certPath, credentials.cert, { mode: 0o600 }),
+        fs.writeFile(keyPath, credentials.key, { mode: 0o600 })
+    ]);
+    return credentials;
+}
+
+/**
+ * Reuse or create a locally stored self-signed certificate.
+ * @public
+ * @environment server
+ */
+export function ensureLocalSelfSignedCert(rawHost = "localhost") {
+    const domain = selfSignedDomain(rawHost);
+    if (!localCertificates.has(domain)) {
+        localCertificates.set(domain, loadOrCreateSelfSignedCert(domain)
+            .finally(() => localCertificates.delete(domain)));
+    }
+    return localCertificates.get(domain);
 }
 
 /**
@@ -1152,6 +1185,7 @@ export async function init(serverInstance = null, options = {}) {
         checkCertificate,
         SNICallback,
         isLocalHost,
+        createSelfSignedCert,
         ensureLocalSelfSignedCert,
         checkOrganizationAccess,
         getHttpsOptions,
@@ -1160,7 +1194,9 @@ export async function init(serverInstance = null, options = {}) {
 }
 
 export default {
-    init
+    init,
+    createSelfSignedCert,
+    ensureLocalSelfSignedCert
 };
 
 /**
