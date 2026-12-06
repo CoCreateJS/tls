@@ -1,23 +1,23 @@
 {
   "name": "@cocreate/tls",
   "version": "3.0.0",
-  "description": "An automated multi-tenant TLS SSL/TLS certificate provisioning and management wrapper for CoCreate, featuring distributed http-01 challenge syncing via custom CRUD gateways, automatic 2048-bit RSA key generation, staggered renewal windows, and hot proxy re-initialization.",
+  "description": "Multi-tenant TLS certificate provisioning and renewal for CoCreate servers, with ACME challenge coordination, certificate storage, and listener reconfiguration.",
   "keywords": [
-    "cocreate",
-    "cocreate-app",
-    "certificates",
-    "certificates-client",
-    "ssl",
+    "javascript",
+    "nodejs",
     "tls",
+    "ssl",
+    "acme",
     "certificates",
     "letsencrypt",
-    "http-01",
-    "dns-01",
+    "certificate-management",
     "multi-tenant",
-    "automation",
-    "proxy",
+    "security",
+    "http-01",
     "reverse-proxy",
-    "security"
+    "certificate-renewal",
+    "automation",
+    "cocreatejs"
   ],
   "publishConfig": {
     "access": "public"
