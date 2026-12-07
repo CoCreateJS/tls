@@ -220,6 +220,7 @@ class NativeCertificatesClient {
         this.accountUrl = null;
         this.nonce = null;
         this.directory = null;
+        this.initPromise = null;
         this.accountInitPromise = null;
 
         this.jwk = kms.exportJwk(this.accountKey);
@@ -232,12 +233,25 @@ class NativeCertificatesClient {
  * @environment server
  */
     async init() {
-        const res = await fetch(this.directoryUrl);
-        if (!res.ok) {
-            throw new Error(`Failed to fetch ACME TLS Directory (${res.status}): ${await res.text()}`);
+        if (this.directory) return;
+        if (!this.initPromise) {
+            this.initPromise = (async () => {
+                const res = await fetch(this.directoryUrl);
+                if (!res.ok) {
+                    throw new Error(`Failed to fetch ACME TLS Directory (${res.status}): ${await res.text()}`);
+                }
+                this.directory = await res.json();
+                await this.fetchNonce();
+            })();
         }
-        this.directory = await res.json();
-        await this.fetchNonce();
+        try {
+            await this.initPromise;
+        } catch (error) {
+            this.initPromise = null;
+            this.directory = null;
+            this.nonce = null;
+            throw error;
+        }
     }
 
     /**
@@ -750,6 +764,7 @@ async function request(rawHost, hostPosition, hostObject, organizationId, wildca
             throw new Error("NativeCertificatesClient has not been initialized. Call init() first.");
         }
 
+        await client.init();
         const order = await client.createOrder(domains);
         const authorizations = await client.getAuthorizations(order);
 
@@ -1177,7 +1192,6 @@ export async function init(serverInstance = null, options = {}) {
 
     if (!client || options.accountKey || options.directoryUrl || options.environment) {
         client = new NativeCertificatesClient(options);
-        await client.init();
     }
 
     return {
