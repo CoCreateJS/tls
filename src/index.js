@@ -6,14 +6,14 @@
 
 import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { execFile } from "node:child_process";
 import { X509Certificate, createPrivateKey } from "node:crypto";
 import { isIP } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import tls from "node:tls";
+import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import dns from "node:dns/promises";
-import { promisify } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 import { dotNotationToObject } from "@cocreate/utils";
 import { kms } from "@cocreate/kms/server";
 
@@ -39,7 +39,6 @@ export const certificatesConfig = {
 let server = null;
 let client = null;
 const KEY_PATH = path.join(homedir(), ".cocreate", "certificates") + path.sep;
-const runOpenSSL = promisify(execFile);
 const localCertificates = new Map();
 
 function logPrefix() {
@@ -492,12 +491,9 @@ class NativeCertificatesClient {
 }
 
 function selfSignedDomain(rawHost) {
-    const host = rawHost.trim().toLowerCase();
-    const domain = isIP(host) ? host : normalizeDomain(host);
-    if (!isIP(domain) && !/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(domain)) {
-        throw new TypeError("A DNS hostname or IP address is required.");
-    }
-    return domain;
+    const host = typeof rawHost === "string" ? rawHost.trim() : rawHost;
+    const authority = typeof host === "string" && host.match(/^(\[[^\]]+\]|[^:[\]]+):[0-9]+$/);
+    return kms.normalizeCertificateIdentity(authority ? authority[1] : host);
 }
 
 /**
@@ -510,54 +506,95 @@ function selfSignedDomain(rawHost) {
 export async function createSelfSignedCert(rawHost = "localhost") {
     const domain = selfSignedDomain(rawHost);
     const { privateKey: key } = kms.generateKeyPair("rsa", { modulusLength: 2048 });
-    const directory = await fs.mkdtemp(path.join(tmpdir(), "cocreate-tls-"));
-    const keyPath = path.join(directory, "key.pem");
+    return { cert: kms.createSelfSignedCertificate(key, [domain]), key, domain };
+}
 
+async function withCertificateLock(directory, operation) {
+    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+    // Shared mounts must enforce SQLite file locks across all hosts.
+    const lock = new DatabaseSync(path.join(directory, ".certificate-lock.sqlite"));
+    const deadline = Date.now() + 30_000;
     try {
-        await fs.writeFile(keyPath, key, { mode: 0o600 });
-        const { stdout: cert } = await runOpenSSL("openssl", [
-            "req", "-x509", "-new", "-key", keyPath, "-sha256", "-days", "365",
-            "-subj", `/CN=${domain.length <= 64 ? domain : "CoCreate"}`,
-            "-addext", "basicConstraints=critical,CA:FALSE",
-            "-addext", "extendedKeyUsage=serverAuth",
-            "-addext", `subjectAltName=${isIP(domain) ? "IP" : "DNS"}:${domain}`
-        ]);
-        return { cert, key, domain };
+        for (;;) {
+            try {
+                lock.exec("BEGIN IMMEDIATE");
+                break;
+            } catch (error) {
+                if ((error.errcode & 0xff) !== 5 || Date.now() >= deadline) throw error; // SQLITE_BUSY
+                await delay(25);
+            }
+        }
+        await publishCertificatePair(directory);
+        return await operation();
     } finally {
-        await fs.rm(directory, { recursive: true, force: true });
+        lock.close();
     }
 }
 
-async function loadOrCreateSelfSignedCert(domain) {
-    // Isolate these credentials from certificates managed by ACME.
-    const directory = path.join(KEY_PATH, ".self-signed", domain);
-    const certPath = path.join(directory, "fullchain.pem");
-    const keyPath = path.join(directory, "private-key.pem");
-    try {
-        const [cert, key] = await Promise.all([
-            fs.readFile(certPath, "utf8"),
-            fs.readFile(keyPath, "utf8")
-        ]);
-        const certificate = new X509Certificate(cert);
-        const matchesHost = isIP(domain)
-            ? certificate.checkIP(domain)
-            : certificate.checkHost(domain, { subject: "never" });
-        const now = Date.now();
-        if (matchesHost && Date.parse(certificate.validFrom) <= now &&
-            now < Date.parse(certificate.validTo) && certificate.checkPrivateKey(createPrivateKey(key))) {
-            return { cert, key, domain };
-        }
-    } catch {
-        // Generate credentials when the saved pair is absent or unreadable.
-    }
-
-    const credentials = await createSelfSignedCert(domain);
-    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-    await Promise.all([
-        fs.writeFile(certPath, credentials.cert, { mode: 0o600 }),
-        fs.writeFile(keyPath, credentials.key, { mode: 0o600 })
+async function readCertificatePair(directory, encoding) {
+    const [cert, key] = await Promise.all([
+        fs.readFile(path.join(directory, "fullchain.pem"), encoding),
+        fs.readFile(path.join(directory, "private-key.pem"), encoding)
     ]);
-    return credentials;
+    const certificate = new X509Certificate(cert);
+    if (!certificate.checkPrivateKey(createPrivateKey(key))) {
+        throw new Error("Certificate and private key do not match");
+    }
+    return { cert, key, certificate };
+}
+
+const certificateFiles = ["private-key.pem", "fullchain.pem"];
+
+async function publishCertificatePair(directory) {
+    const pending = path.join(directory, ".certificate-pending");
+    for (const filename of certificateFiles) {
+        try {
+            await fs.rename(path.join(pending, filename), path.join(directory, filename));
+        } catch (error) {
+            if (error.code !== "ENOENT") throw error;
+        }
+    }
+    try {
+        await fs.rmdir(pending);
+    } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+    }
+}
+
+async function writeCertificatePair(directory, { cert, key }) {
+    const staging = path.join(directory, ".certificate-staging");
+    const pending = path.join(directory, ".certificate-pending");
+    await fs.rm(staging, { recursive: true, force: true });
+    await fs.mkdir(staging, { mode: 0o700 });
+    await fs.writeFile(path.join(staging, certificateFiles[0]), key, { mode: 0o600 });
+    await fs.writeFile(path.join(staging, certificateFiles[1]), cert, { mode: 0o600 });
+
+    // Record both files before either live file changes. If a process dies
+    // between renames, the next lock holder finishes publishing the pair.
+    await fs.rename(staging, pending);
+    await publishCertificatePair(directory);
+}
+
+async function loadOrCreateSelfSignedCert(domain) {
+    const directory = path.join(KEY_PATH, ".self-signed", domain);
+    return withCertificateLock(directory, async () => {
+        try {
+            const { cert, key, certificate } = await readCertificatePair(directory, "utf8");
+            const matchesHost = isIP(domain)
+                ? certificate.checkIP(domain)
+                : certificate.checkHost(domain, { subject: "never" });
+            const now = Date.now();
+            if (matchesHost && Date.parse(certificate.validFrom) <= now && now < Date.parse(certificate.validTo)) {
+                return { cert, key, domain };
+            }
+        } catch (error) {
+            if (error.syscall && error.code !== "ENOENT") throw error;
+        }
+
+        const credentials = await createSelfSignedCert(domain);
+        await writeCertificatePair(directory, credentials);
+        return credentials;
+    });
 }
 
 /**
@@ -693,10 +730,7 @@ async function load(rawDomain) {
     const domain = normalizeDomain(rawDomain);
     const targetPath = `${KEY_PATH}${domain}/`;
     try {
-        const [key, cert] = await Promise.all([
-            fs.readFile(`${targetPath}private-key.pem`),
-            fs.readFile(`${targetPath}fullchain.pem`)
-        ]);
+        const { key, cert } = await withCertificateLock(targetPath, () => readCertificatePair(targetPath));
         return { key, cert };
     } catch (error) {
         console.error(`${logPrefix()} Error loading SSL certificates for domain "${domain}":`, error.message);
@@ -715,20 +749,13 @@ async function set(rawHost, expires, organizationId, hostKeyPath, cert, key) {
 
     if (cert && key) {
         try {
-            await fs.mkdir(targetPath, { recursive: true, mode: 0o700 });
-            const temporaryPath = await fs.mkdtemp(`${targetPath}.tmp-`);
-            try {
-                await Promise.all([
-                    fs.writeFile(`${temporaryPath}/fullchain.pem`, cert, { mode: 0o600 }),
-                    fs.writeFile(`${temporaryPath}/private-key.pem`, key, { mode: 0o600 })
-                ]);
-                await fs.rename(`${temporaryPath}/fullchain.pem`, `${targetPath}fullchain.pem`);
-                await fs.rename(`${temporaryPath}/private-key.pem`, `${targetPath}private-key.pem`);
-            } finally {
-                await fs.rm(temporaryPath, { recursive: true, force: true });
+            if (!new X509Certificate(cert).checkPrivateKey(createPrivateKey(key))) {
+                throw new Error("Certificate and private key do not match");
             }
+            await withCertificateLock(targetPath, () => writeCertificatePair(targetPath, { cert, key }));
         } catch (err) {
             console.error(`${logPrefix()} Failed writing certificates to disk for "${domain}":`, err.message);
+            throw err;
         }
     }
 
@@ -969,10 +996,7 @@ async function check(rawHost, organizationId, pathname = "") {
 
     if (existsSync(fullchainPath) && existsSync(privateKeyPath)) {
         try {
-            const [cert, key] = await Promise.all([
-                fs.readFile(fullchainPath, "utf8"),
-                fs.readFile(privateKeyPath, "utf8")
-            ]);
+            const { cert } = await withCertificateLock(hostKeyPath, () => readCertificatePair(hostKeyPath, "utf8"));
             const expires = readCertificateExpiry(cert);
 
             if (isValid(expires)) {
@@ -1143,10 +1167,7 @@ export async function checkCertificate(input, organizationId = null, renewDaysBe
 
     if (existsSync(fullchainPath) && existsSync(privateKeyPath)) {
         try {
-            const [cert, key] = await Promise.all([
-                fs.readFile(fullchainPath, "utf8"),
-                fs.readFile(privateKeyPath, "utf8")
-            ]);
+            const { cert, key } = await withCertificateLock(hostKeyPath, () => readCertificatePair(hostKeyPath, "utf8"));
             const expires = readCertificateExpiry(cert);
             const valid = isCertificateValid(cert, renewDaysBeforeExpiry);
 
@@ -1161,10 +1182,7 @@ export async function checkCertificate(input, organizationId = null, renewDaysBe
     const hasValidCert = await check(domain, organizationId);
     if (hasValidCert && existsSync(fullchainPath) && existsSync(privateKeyPath)) {
         try {
-            const [cert, key] = await Promise.all([
-                fs.readFile(fullchainPath, "utf8"),
-                fs.readFile(privateKeyPath, "utf8")
-            ]);
+            const { cert, key } = await withCertificateLock(hostKeyPath, () => readCertificatePair(hostKeyPath, "utf8"));
             const expires = readCertificateExpiry(cert);
             const valid = isCertificateValid(cert, renewDaysBeforeExpiry);
 

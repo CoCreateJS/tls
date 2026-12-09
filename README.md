@@ -63,14 +63,20 @@ const CertificatesManager = new CoCreateCertificates(proxyInstance, crudInstance
 ### Self-signed certificates for dedicated listeners
 
 `createSelfSignedCert(host)` returns a new `{ key, cert, domain }` pair for a DNS
-name or IP address. CoCreate KMS generates the private key and OpenSSL signs the
-X.509 certificate. Install the `openssl` executable where certificates are
-generated.
+name or IP address. CoCreate KMS generates the private key and signs the
+X.509 certificate using Node.js crypto.
 
 Use `ensureLocalSelfSignedCert(host)` to reuse a valid matching pair across
 restarts. It saves the pair under
 `~/.cocreate/certificates/.self-signed/<host>/`. Both functions are available
 directly from the package and on the initialized TLS service.
+
+Certificate persistence uses Node.js 22.13 or later and SQLite file locking.
+All hosts that share the certificate directory must use a filesystem and mount
+configuration that enforce SQLite file locks across hosts. Use separate
+certificate directories on storage without that guarantee. Stop processes
+running the previous directory-lock implementation before upgrading processes
+that share their certificate directory.
 
 ```js
 import { createServer } from "node:https";

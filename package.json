@@ -42,9 +42,12 @@
     "url": "https://github.com/sponsors/CoCreateJS"
   },
   "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "main": "./src/index.js",
   "dependencies": {
     "@cocreate/utils": "^2.0.3",
-    "@cocreate/kms": "^1.1.0"
+    "@cocreate/kms": "^2.0.0"
   }
 }
