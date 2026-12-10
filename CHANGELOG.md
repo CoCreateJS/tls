@@ -1,3 +1,12 @@
+## [3.0.1](https://github.com/CoCreateJS/tls/compare/v3.0.0...v3.0.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* persist TLS certificates safely ([88480ca](https://github.com/CoCreateJS/tls/commit/88480cab1aa51d53bae23daea54c70414b35c9af))
+* **tls:** initialize ACME client once on demand ([3aa99ec](https://github.com/CoCreateJS/tls/commit/3aa99ec090b6113961dcb6da94090a33ab74184a))
+* update dependencies and release automation ([8fc6db0](https://github.com/CoCreateJS/tls/commit/8fc6db0ef9727707b3844fc712d83ba44f675f14))
+
 # [3.0.0](https://github.com/CoCreateJS/tls/compare/v2.0.2...v3.0.0) (2026-12-04)
 
 

@@ -1,6 +1,6 @@
 {
   "name": "@cocreate/tls",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "Multi-tenant TLS certificate provisioning and renewal for CoCreate servers, with ACME challenge coordination, certificate storage, and listener reconfiguration.",
   "keywords": [
     "javascript",
