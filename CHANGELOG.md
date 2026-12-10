@@ -1,3 +1,10 @@
+## [3.0.2](https://github.com/CoCreateJS/tls/compare/v3.0.1...v3.0.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* update CoCreate dependency ranges ([e96019e](https://github.com/CoCreateJS/tls/commit/e96019ead245d31e4c6db7481b8b7a40572197ff))
+
 ## [3.0.1](https://github.com/CoCreateJS/tls/compare/v3.0.0...v3.0.1) (2026-12-10)
 
 
