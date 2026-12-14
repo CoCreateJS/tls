@@ -6,7 +6,7 @@
 
 import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { X509Certificate, createPrivateKey } from "node:crypto";
+import { X509Certificate, createHash, createPrivateKey } from "node:crypto";
 import { isIP } from "node:net";
 import { homedir } from "node:os";
 import tls from "node:tls";
@@ -387,12 +387,25 @@ class NativeCertificatesClient {
     }
 
     /**
-     * Calculates key authorization string for HTTP-01 or DNS-01 challenges.
+ * Calculates the ACME account key authorization string.
  * @private
  * @environment server
  */
     getKeyAuthorization(token) {
         return `${token}.${this.jwkThumbprint}`;
+    }
+
+    getPersistentRecord(domain, issuer, wildcard) {
+        const domainBytes = Buffer.from(domain, "ascii");
+        const keyBytes = Buffer.from(this.jwkThumbprint, "ascii");
+        const accountBytes = Buffer.from(this.accountUrl, "ascii");
+        const preimage = Buffer.concat([Buffer.from([domainBytes.length]), domainBytes, keyBytes, accountBytes]);
+        const digest = createHash("sha256").update(preimage).digest("base64url");
+        const policy = wildcard ? "; policy=wildcard" : "";
+        return [
+            `${issuer}; accountdigest=sha-256/${digest}${policy}`,
+            `${issuer}; accounturi=${this.accountUrl}${policy}`
+        ];
     }
 
     /**
@@ -642,18 +655,6 @@ export const createHttpsOptions = getHttpsOptions;
  * @private
  * @environment server
  */
-async function verifyDnsBeforeCertificates(domain) {
-    try {
-        const addresses = await dns.resolve4(domain);
-        if (server && server.ip && addresses.length > 0) {
-            return addresses.includes(server.ip);
-        }
-        return addresses.length > 0;
-    } catch {
-        return certificatesConfig.environment !== "production";
-    }
-}
-
 /**
  * Parses expiration date from PEM certificate.
  * @private
@@ -776,14 +777,14 @@ async function set(rawHost, expires, organizationId, hostKeyPath, cert, key) {
  * @private
  * @environment server
  */
-async function request(rawHost, hostPosition, hostObject, organizationId, wildcard = false) {
+async function request(rawHost, hostPosition, hostObject, organizationId) {
     const domain = normalizeDomain(rawHost);
     const hostKeyPath = `${KEY_PATH}${domain}/`;
 
     try {
         await fs.mkdir(hostKeyPath, { recursive: true, mode: 0o700 });
 
-        const domains = wildcard ? [domain, `*.${domain}`] : [domain];
+        const domains = [domain, `*.${domain}`];
         const domainKeyPair = kms.generateKeyPair("rsa", { modulusLength: 2048 });
         const domainPrivateKeyPem = domainKeyPair.privateKey;
 
@@ -798,51 +799,77 @@ async function request(rawHost, hostPosition, hostObject, organizationId, wildca
         for (const auth of authorizations) {
             if (auth.status === "valid") continue;
 
-            const httpChallenge = auth.challenges.find(c => c.type === "http-01") || auth.challenges[0];
-            if (!httpChallenge) {
-                throw new Error(`No available challenge handlers found for authorization on ${domain}`);
+            const persistentChallenge = auth.challenges.find(c => c.type === "dns-persist-01");
+            const dnsChallenge = auth.challenges.find(c => c.type === "dns-01");
+            const challenge = persistentChallenge || dnsChallenge;
+            if (!challenge) throw new Error(`ACME provider offers neither dns-persist-01 nor dns-01 for ${auth.identifier.value}`);
+
+            const wildcardAuthorization = auth.wildcard === true;
+            const recordDomain = normalizeDomain(auth.identifier.value);
+            const owner = persistentChallenge ? `_validation-persist.${recordDomain}` : `_acme-challenge.${recordDomain}`;
+            let expectedValues;
+            if (persistentChallenge) {
+                const issuers = persistentChallenge.issuerDomainNames;
+                if (!Array.isArray(issuers) || !issuers.length || issuers.length > 10)
+                    throw new Error(`Malformed dns-persist-01 issuerDomainNames for ${recordDomain}`);
+                if (!client.accountUrl) throw new Error("ACME account URL is unavailable for dns-persist-01");
+                expectedValues = client.getPersistentRecord(recordDomain, issuers[0], wildcardAuthorization);
+            } else {
+                const keyAuthorization = client.getKeyAuthorization(challenge.token);
+                expectedValues = [createHash("sha256").update(keyAuthorization).digest("base64url")];
             }
 
-            const keyAuthorization = client.getKeyAuthorization(httpChallenge.token);
-            let challenge_id = "";
-
-            if (httpChallenge.type === "http-01" && server && server.db) {
-                const httpChallengeRes = await server.db.execute({
-                    execute: "db.object.create",
-                    host: domain,
-                    array: "files",
-                    object: {
-                        "content-type": "text/plain",
-                        directory: "acme-challenge",
-                        headers: { "cache-control": "public, max-age=31536000" },
-                        host: [auth.identifier.value],
-                        name: httpChallenge.token,
-                        organizationId: organizationId,
-                        path: "/.well-known/acme-challenge/",
-                        pathname: `/.well-known/acme-challenge/${httpChallenge.token}`,
-                        public: true,
-                        isPublic: true,
-                        src: keyAuthorization
-                    },
-                    organizationId
-                });
-                if (httpChallengeRes?.object?.[0]) {
-                    challenge_id = httpChallengeRes.object[0].uuid;
+            const resolveExpected = async () => {
+                try {
+                    const records = await dns.resolveTxt(owner);
+                    return records.some(parts => expectedValues.includes(parts.join("")));
+                } catch {
+                    return false;
                 }
-            }
+            };
+            const resolveExpectedValue = async value => {
+                try {
+                    const records = await dns.resolveTxt(owner);
+                    return records.some(parts => parts.join("") === value);
+                } catch {
+                    return false;
+                }
+            };
 
+            const persistent = persistentChallenge !== undefined;
+            const created = [];
             try {
-                await client.verifyChallenge(httpChallenge.url);
+                for (const value of expectedValues) {
+                    if (await resolveExpectedValue(value)) continue;
+                    const result = await server.db.execute({
+                        execute: "db.object.create",
+                        storage: "dns",
+                        database: recordDomain,
+                        array: owner.split(".")[0],
+                        object: { type: "TXT", ttl: 300, data: value },
+                        organizationId
+                    });
+                    const record = result?.object?.[0];
+                    if (record?.uuid) created.push(record.uuid);
+                }
+                if (!await resolveExpected()) {
+                    console.error(`${logPrefix()} TXT challenge record is not publicly resolvable at ${owner}`);
+                    continue;
+                }
+                await client.verifyChallenge(challenge.url);
                 await client.pollAuthorization(auth.url);
             } finally {
-                if (httpChallenge.type === "http-01" && server && server.db && challenge_id) {
-                    await server.db.execute({
-                        execute: "db.object.delete",
-                        host: domain,
-                        array: "files",
-                        object: { uuid: challenge_id },
-                        organizationId
-                    }).catch(err => console.error(`${logPrefix()} Cleanup challenge file error:`, err.message));
+                if (!persistent && created.length) {
+                    for (const uuid of created) {
+                        await server.db.execute({
+                            execute: "db.object.delete",
+                            storage: "dns",
+                            database: recordDomain,
+                            array: owner.split(".")[0],
+                            object: { uuid },
+                            organizationId
+                        }).catch(err => console.error(`${logPrefix()} DNS challenge cleanup error:`, err.message));
+                    }
                 }
             }
         }
@@ -937,7 +964,7 @@ async function get(rawHost, organizationId) {
                         await set(domain, expires, organizationId, hostKeyPath, certPem, keyPem);
 
                         if (shouldRenew(expires)) {
-                            request(domain, hostPosition, hostObject, organizationId, false).catch(err => {
+                            request(domain, hostPosition, hostObject, organizationId).catch(err => {
                                 console.error(`${logPrefix()} Background renewal failed for "${domain}":`, err.message);
                             });
                         }
@@ -953,12 +980,7 @@ async function get(rawHost, organizationId) {
         return false;
     }
 
-    const dnsValid = await verifyDnsBeforeCertificates(domain);
-    if (!dnsValid) {
-        return false;
-    }
-
-    return await request(domain, hostPosition, hostObject, organizationId, false);
+    return await request(domain, hostPosition, hostObject, organizationId);
 }
 
 /**
@@ -966,11 +988,11 @@ async function get(rawHost, organizationId) {
  * @private
  * @environment server
  */
-async function check(rawHost, organizationId, pathname = "") {
+async function check(rawHost, organizationId) {
     if (!rawHost) return false;
     const domain = normalizeDomain(rawHost);
 
-    if (domain === "localhost" || domain === "127.0.0.1" || isLocalHost(domain) || pathname.startsWith("/.well-known/acme-challenge/")) {
+    if (domain === "localhost" || domain === "127.0.0.1" || isLocalHost(domain)) {
         return true;
     }
 
@@ -1232,7 +1254,7 @@ export default {
 };
 
 /**
- * An automated multi-tenant TLS SSL/TLS certificate provisioning and management wrapper for CoCreate, featuring distributed http-01 challenge syncing via custom CRUD gateways, automatic 2048-bit RSA key generation, staggered renewal windows, and hot proxy re-initialization.
+ * Multi-tenant TLS certificate provisioning with DNS-PERSIST-01 and DNS-01 ACME validation.
  *
  * @module tls
  * @environment server
