@@ -395,17 +395,16 @@ class NativeCertificatesClient {
         return `${token}.${this.jwkThumbprint}`;
     }
 
-    getPersistentRecord(domain, issuer, wildcard) {
+    getPersistentRecord(domain, issuer, wildcard, format) {
+        const policy = wildcard ? "; policy=wildcard" : "";
         const domainBytes = Buffer.from(domain, "ascii");
         const keyBytes = Buffer.from(this.jwkThumbprint, "ascii");
         const accountBytes = Buffer.from(this.accountUrl, "ascii");
         const preimage = Buffer.concat([Buffer.from([domainBytes.length]), domainBytes, keyBytes, accountBytes]);
         const digest = createHash("sha256").update(preimage).digest("base64url");
-        const policy = wildcard ? "; policy=wildcard" : "";
-        return [
-            `${issuer}; accountdigest=sha-256/${digest}${policy}`,
-            `${issuer}; accounturi=${this.accountUrl}${policy}`
-        ];
+        if (format === "accounturi") return `${issuer}; accounturi=${this.directory.meta.accountHashPrefix}sha-256/${digest}${policy}`;
+        if (format === "legacy-accounturi") return `${issuer}; accounturi=${this.accountUrl}${policy}`;
+        return `${issuer}; accountdigest=sha-256/${digest}${policy}`;
     }
 
     /**
@@ -801,60 +800,65 @@ async function request(rawHost, hostPosition, hostObject, organizationId) {
 
             const persistentChallenge = auth.challenges.find(c => c.type === "dns-persist-01");
             const dnsChallenge = auth.challenges.find(c => c.type === "dns-01");
-            const challenge = persistentChallenge || dnsChallenge;
+            const challenge = persistentChallenge && (
+                Array.isArray(persistentChallenge["issuer-domain-names"]) ||
+                Array.isArray(client.directory?.meta?.issuerDomainNames) &&
+                    typeof client.directory?.meta?.accountHashPrefix === "string" ||
+                Array.isArray(client.directory?.meta?.issuerDomainNames) &&
+                    Array.isArray(persistentChallenge.issuerDomainNames)
+            ) ? persistentChallenge : dnsChallenge;
             if (!challenge) throw new Error(`ACME provider offers neither dns-persist-01 nor dns-01 for ${auth.identifier.value}`);
 
+            const usingPersistentChallenge = challenge === persistentChallenge;
             const wildcardAuthorization = auth.wildcard === true;
             const recordDomain = normalizeDomain(auth.identifier.value);
-            const owner = persistentChallenge ? `_validation-persist.${recordDomain}` : `_acme-challenge.${recordDomain}`;
-            let expectedValues;
-            if (persistentChallenge) {
-                const issuers = persistentChallenge.issuerDomainNames;
+            const owner = usingPersistentChallenge ? `_validation-persist.${recordDomain}` : `_acme-challenge.${recordDomain}`;
+            let expectedValue;
+            if (usingPersistentChallenge) {
+                const legacyAccountUri = Array.isArray(persistentChallenge["issuer-domain-names"]);
+                const issuers = legacyAccountUri ? persistentChallenge["issuer-domain-names"] : persistentChallenge.issuerDomainNames;
                 if (!Array.isArray(issuers) || !issuers.length || issuers.length > 10)
                     throw new Error(`Malformed dns-persist-01 issuerDomainNames for ${recordDomain}`);
                 if (!client.accountUrl) throw new Error("ACME account URL is unavailable for dns-persist-01");
-                expectedValues = client.getPersistentRecord(recordDomain, issuers[0], wildcardAuthorization);
+                const format = legacyAccountUri
+                    ? "legacy-accounturi"
+                    : typeof client.directory?.meta?.accountHashPrefix === "string"
+                        ? "accounturi"
+                        : "accountdigest";
+                expectedValue = client.getPersistentRecord(recordDomain, issuers[0], wildcardAuthorization, format);
             } else {
                 const keyAuthorization = client.getKeyAuthorization(challenge.token);
-                expectedValues = [createHash("sha256").update(keyAuthorization).digest("base64url")];
+                expectedValue = createHash("sha256").update(keyAuthorization).digest("base64url");
             }
 
-            const resolveExpected = async () => {
+            const resolveTxt = async () => {
                 try {
-                    const records = await dns.resolveTxt(owner);
-                    return records.some(parts => expectedValues.includes(parts.join("")));
+                    return (await dns.resolveTxt(owner)).map(parts => parts.join(""));
                 } catch {
-                    return false;
-                }
-            };
-            const resolveExpectedValue = async value => {
-                try {
-                    const records = await dns.resolveTxt(owner);
-                    return records.some(parts => parts.join("") === value);
-                } catch {
-                    return false;
+                    return [];
                 }
             };
 
-            const persistent = persistentChallenge !== undefined;
+            const persistent = usingPersistentChallenge;
             const created = [];
             try {
-                for (const value of expectedValues) {
-                    if (await resolveExpectedValue(value)) continue;
+                let records = await resolveTxt();
+                if (!records.includes(expectedValue)) {
                     const result = await server.db.execute({
                         execute: "db.object.create",
                         storage: "dns",
                         database: recordDomain,
                         array: owner.split(".")[0],
-                        object: { type: "TXT", ttl: 300, data: value },
+                        object: { type: "TXT", ttl: 300, data: expectedValue },
                         organizationId
                     });
                     const record = result?.object?.[0];
                     if (record?.uuid) created.push(record.uuid);
+                    records = await resolveTxt();
                 }
-                if (!await resolveExpected()) {
+                if (!records.includes(expectedValue)) {
                     console.error(`${logPrefix()} TXT challenge record is not publicly resolvable at ${owner}`);
-                    continue;
+                    return false;
                 }
                 await client.verifyChallenge(challenge.url);
                 await client.pollAuthorization(auth.url);

@@ -6,7 +6,7 @@ CoCreate TLS manages local and organization certificates, automatically issues a
 
 Automatic issuance requests a certificate for the configured host and its wildcard. For each pending authorization TLS selects `dns-persist-01` when the provider offers it, and otherwise uses `dns-01`. HTTP-01 is not supported.
 
-For DNS-PERSIST-01, TLS publishes issuer/account authorization TXT values at `_validation-persist.<domain>` in the CoCreate DNS database. It preserves persistent records for later issuance. The account-digest format follows the current IETF draft; a separate account-URI record is also provisioned for providers implementing the earlier draft. Wildcard authorizations include `policy=wildcard`.
+For DNS-PERSIST-01, TLS publishes one issuer/account authorization TXT value at `_validation-persist.<domain>` in the CoCreate DNS database and preserves it for later issuance. Current camel-case challenges with `issuerDomainNames` directory metadata use the current draft's account digest. A directory `accountHashPrefix` selects the prior hashed account-URI format; an earlier `issuer-domain-names` challenge object selects its raw account-URI format. These formats are incompatible, so TLS uses one indicated format and does not publish redundant values. If the provider does not expose enough metadata to identify a format, TLS falls back to DNS-01 when offered. Wildcard authorizations include `policy=wildcard`.
 
 For DNS-01, TLS publishes the challenge value at `_acme-challenge.<domain>`, confirms it resolves publicly with Node's DNS resolver, submits the ACME challenge, and removes only the temporary record it created. Both flows query TXT records before notifying ACME; if the expected value is not publicly resolvable, validation is not requested. TLS does not run propagation retry loops.
 
@@ -18,4 +18,4 @@ TLS first checks local certificate storage and the organization's existing certi
 
 ## Configuration
 
-`certificatesConfig.environment` selects Let's Encrypt production or staging. `init(server, { directoryUrl })` can target another ACME directory; `init(server, { environment: "staging" })` uses Let's Encrypt staging. The ACME server determines support from the challenge types present in each authorization.
+`certificatesConfig.environment` selects Let's Encrypt production or staging. `init(server, { directoryUrl })` can target another ACME directory; `init(server, { environment: "staging" })` uses Let's Encrypt staging. The ACME server determines support from the challenge types present in each authorization. DNS-PERSIST-01 records bind to the ACME account key. Supply the same `accountKey` to `init()` across restarts to reuse the same authorization; the existing default-generated account key is process-local.
