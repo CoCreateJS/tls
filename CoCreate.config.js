@@ -24,7 +24,6 @@ module.exports = {
         {
             "array": "files",
             "object": {
-                "_id": "61a12db2a8b6b4001a9f5a2e",
                 "name": "index.html",
                 "path": "/docs/tls",
                 "pathname": "/docs/tls/index.html",
